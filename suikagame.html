@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>スイカゲーム風パズル</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background-color: #fceeb5;
+            font-family: "Arial", sans-serif;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 20px rgba(0,0,0,0.1);
+            border: 8px solid #d4a373;
+            border-radius: 0 0 15px 15px;
+            background-color: #fff8e1;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            color: #5d4037;
+            pointer-events: none; /* クリックを透過 */
+        }
+        #next-fruit {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            text-align: center;
+            color: #5d4037;
+            font-weight: bold;
+        }
+        #next-preview {
+            margin-top: 5px;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            background-color: #ccc;
+            display: inline-block;
+            border: 2px solid #5d4037;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+</head>
+<body>
+
+    <div id="game-container">
+        <div id="ui-layer">Score: <span id="score">0</span></div>
+        <div id="next-fruit">
+            NEXT
+            <br>
+            <div id="next-preview"></div>
+        </div>
+    </div>
+
+    <script>
+        // --- 設定 ---
+        const WIDTH = 450;
+        const HEIGHT = 650;
+        const WALL_THICKNESS = 20;
+        
+        // フルーツの定義（サイズ、色、スコア）
+        const FRUITS = [
+            { radius: 20, color: "#ff4d4d", score: 10 },   // チェリー（赤）
+            { radius: 30, color: "#ff9f43", score: 20 },   // いちご（オレンジ）
+            { radius: 40, color: "#feca57", score: 40 },   // ぶどう（黄）
+            { radius: 50, color: "#48dbfb", score: 80 },   // デコポン（水色）
+            { radius: 60, color: "#ff9ff3", score: 160 },  // 柿（ピンク）
+            { radius: 75, color: "#5f27cd", score: 320 },  // りんご（紫）
+            { radius: 90, color: "#c8d6e5", score: 640 },  // 梨（白系）
+            { radius: 105, color: "#1dd1a1", score: 1280 }, // 桃（緑）
+            { radius: 120, color: "#10ac84", score: 2560 }, // スイカ（濃い緑）
+        ];
+
+        // --- Matter.js モジュールのエイリアス ---
+        const Engine = Matter.Engine,
+              Render = Matter.Render,
+              Runner = Matter.Runner,
+              Bodies = Matter.Bodies,
+              Composite = Matter.Composite,
+              Events = Matter.Events,
+              World = Matter.World,
+              Body = Matter.Body;
+
+        // --- エンジン初期化 ---
+        const engine = Engine.create();
+        const world = engine.world;
+
+        // レンダラー作成
+        const container = document.getElementById('game-container');
+        const render = Render.create({
+            element: container,
+            engine: engine,
+            options: {
+                width: WIDTH,
+                height: HEIGHT,
+                wireframes: false,
+                background: 'transparent'
+            }
+        });
+
+        // --- 壁の作成 ---
+        const ground = Bodies.rectangle(WIDTH/2, HEIGHT + WALL_THICKNESS/2, WIDTH, WALL_THICKNESS, { isStatic: true, render: {fillStyle: '#d4a373'} });
+        const leftWall = Bodies.rectangle(-WALL_THICKNESS/2, HEIGHT/2, WALL_THICKNESS, HEIGHT * 2, { isStatic: true, render: {fillStyle: '#d4a373'} });
+        const rightWall = Bodies.rectangle(WIDTH + WALL_THICKNESS/2, HEIGHT/2, WALL_THICKNESS, HEIGHT * 2, { isStatic: true, render: {fillStyle: '#d4a373'} });
+
+        // 壁を追加
+        Composite.add(world, [ground, leftWall, rightWall]);
+
+        // --- ゲーム状態 ---
+        let currentFruitBody = null; // 手に持っているフルーツ
+        let nextFruitIndex = Math.floor(Math.random() * 3); // 次のフルーツ（最初の3種からランダム）
+        let score = 0;
+        let canDrop = true; // 連続投下防止フラグ
+
+        const scoreElement = document.getElementById('score');
+        const nextPreviewElement = document.getElementById('next-preview');
+
+        // --- ヘルパー関数 ---
+
+        // NEXT表示の更新
+        function updateNextPreview() {
+            const fruit = FRUITS[nextFruitIndex];
+            nextPreviewElement.style.backgroundColor = fruit.color;
+            nextPreviewElement.style.width = (fruit.radius * 1.2) + 'px'; // 表示用に少し調整
+            nextPreviewElement.style.height = (fruit.radius * 1.2) + 'px';
+        }
+
+        // フルーツを作成する関数
+        function createFruit(x, y, index, isStatic = false) {
+            const fruitInfo = FRUITS[index];
+            const body = Bodies.circle(x, y, fruitInfo.radius, {
+                isStatic: isStatic,
+                restitution: 0.3, // 跳ね返り係数
+                friction: 0.1,    // 摩擦
+                render: { fillStyle: fruitInfo.color },
+                label: `fruit_${index}` // 衝突判定用のラベル（fruit_0, fruit_1...）
+            });
+            // データとしてインデックスを持たせる
+            body.fruitIndex = index; 
+            return body;
+        }
+
+        // 手持ちフルーツの生成
+        function spawnCurrentFruit() {
+            const index = nextFruitIndex;
+            currentFruitBody = createFruit(WIDTH / 2, 50, index, true); // 最初は静止状態で生成
+            Composite.add(world, currentFruitBody);
+
+            // 次のフルーツを抽選
+            nextFruitIndex = Math.floor(Math.random() * 3); 
+            updateNextPreview();
+            canDrop = true;
+        }
+
+        // --- イベント処理 ---
+
+        // マウス操作
+        render.canvas.addEventListener('mousemove', (e) => {
+            if (currentFruitBody && canDrop) {
+                const rect = render.canvas.getBoundingClientRect();
+                let x = e.clientX - rect.left;
+                // 壁にめり込まないように制限
+                const r = currentFruitBody.circleRadius;
+                if (x < r + WALL_THICKNESS) x = r + WALL_THICKNESS;
+                if (x > WIDTH - r - WALL_THICKNESS) x = WIDTH - r - WALL_THICKNESS;
+                
+                Body.setPosition(currentFruitBody, { x: x, y: 50 });
+            }
+        });
+
+        render.canvas.addEventListener('click', () => {
+            if (currentFruitBody && canDrop) {
+                canDrop = false; // 連打防止
+                Body.setStatic(currentFruitBody, false); // 物理演算を有効化（落下開始）
+                currentFruitBody = null;
+                
+                // 少し待ってから次を生成
+                setTimeout(spawnCurrentFruit, 800);
+            }
+        });
+
+        // --- 衝突（合体）判定 ---
+        Events.on(engine, 'collisionStart', (event) => {
+            const pairs = event.pairs;
+
+            for (let i = 0; i < pairs.length; i++) {
+                const bodyA = pairs[i].bodyA;
+                const bodyB = pairs[i].bodyB;
+
+                // 両方がフルーツかどうか確認
+                if (bodyA.label.startsWith('fruit_') && bodyB.label.startsWith('fruit_')) {
+                    const indexA = parseInt(bodyA.label.split('_')[1]);
+                    const indexB = parseInt(bodyB.label.split('_')[1]);
+
+                    // 同じ種類のフルーツなら合体
+                    if (indexA === indexB && indexA < FRUITS.length - 1) {
+                        // 同じペアで二重に処理されないようにチェック
+                        if (!bodyA.isRemoved && !bodyB.isRemoved) {
+                            bodyA.isRemoved = true; // 削除フラグ
+                            bodyB.isRemoved = true;
+
+                            // 新しいフルーツの生成位置（二つの中心）
+                            const midX = (bodyA.position.x + bodyB.position.x) / 2;
+                            const midY = (bodyA.position.y + bodyB.position.y) / 2;
+
+                            // 古いフルーツを削除
+                            World.remove(world, [bodyA, bodyB]);
+
+                            // 新しいフルーツ（1ランク上）を追加
+                            const newFruit = createFruit(midX, midY, indexA + 1);
+                            World.add(world, newFruit);
+
+                            // スコア加算
+                            score += FRUITS[indexA].score;
+                            scoreElement.innerText = score;
+                        }
+                    }
+                }
+            }
+        });
+
+        // --- ゲーム開始 ---
+        updateNextPreview();
+        spawnCurrentFruit();
+        Render.run(render);
+        const runner = Runner.create();
+        Runner.run(runner, engine);
+
+    </script>
+</body>
+</html>
